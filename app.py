@@ -2215,17 +2215,41 @@ def _run_review_job(
         "draft": "综述草稿撰写",
         "audit": "Nature 风格检查",
     }
+    def cancel_if_requested(progress: float, message: str) -> bool:
+        if not is_cancel_requested(job_id):
+            return False
+        finish_task(job_id, status="cancelled", message=message, progress=progress)
+        return True
+
     try:
         start_task(job_id, total=1, label=labels.get(step, "综述生成"))
         write_task_status(
             job_id,
-            progress=0.15,
+            progress=0.08,
             step=step,
-            message="正在调用大模型",
+            message="正在准备所选文献和上下文",
             workflow_id=workflow_id,
             topic=topic,
             review_type=review_type,
             paper_ids=paper_ids,
+        )
+        if cancel_if_requested(0.08, "已停止综述任务"):
+            return
+        write_task_status(
+            job_id,
+            progress=0.22,
+            step=step,
+            message="正在整理综述输入材料",
+            status="cancelling" if is_cancel_requested(job_id) else "running",
+        )
+        if cancel_if_requested(0.22, "已停止综述任务"):
+            return
+        write_task_status(
+            job_id,
+            progress=0.42,
+            step=step,
+            message="正在调用大模型",
+            status="cancelling" if is_cancel_requested(job_id) else "running",
         )
         if step == "evidence":
             result = build_evidence_table(topic, paper_ids, extra_instruction)
@@ -2256,6 +2280,15 @@ def _run_review_job(
             result = audit_review_nature_style(draft_text, outline)
         else:
             raise ValueError(f"未知综述步骤：{step}")
+        if cancel_if_requested(0.86, "已停止，未写入本次综述结果"):
+            return
+        write_task_status(
+            job_id,
+            progress=0.92,
+            step=step,
+            message="正在保存综述结果",
+            status="running",
+        )
         review_step = "outline" if step == "outline_relink" else step
         write_task_status(job_id, progress=1, step=step, message="完成", result=result, review_step=review_step, workflow_id=workflow_id)
         finish_task(job_id, status="done", message=f"{labels.get(step, '综述生成')}完成")
@@ -2300,14 +2333,24 @@ def review_task_panel() -> dict[str, Any]:
         unsafe_allow_html=True,
     )
     st.progress(min(max(progress, 0), 1))
-    cols = st.columns([1, 1, 3])
+    cols = st.columns([1, 1, 1, 3])
     with cols[0]:
-        if st.button("刷新综述任务", key="refresh_review_job"):
-            refresh()
+        st.caption(f"{int(progress * 100)}%")
     with cols[1]:
-        if not is_active and st.button("清除综述任务", key="clear_review_job"):
+        if is_active and st.button("刷新综述任务", key="refresh_review_job"):
+            refresh()
+        elif not is_active and st.button("清除综述任务", key="clear_review_job"):
             clear_task(review_job_id())
             refresh()
+    with cols[2]:
+        if is_active:
+            disabled = bool(status.get("cancel_requested"))
+            if st.button("停止综述任务", disabled=disabled, key="cancel_review_job"):
+                request_cancel_task(review_job_id())
+                refresh()
+    with cols[3]:
+        if is_active and status.get("cancel_requested"):
+            st.caption("正在取消：当前 AI 请求返回后会停止并丢弃本次结果。")
     return status
 
 
@@ -3137,7 +3180,7 @@ def paper_action_task_panel(job_id: str, label: str) -> dict[str, Any]:
         unsafe_allow_html=True,
     )
     st.progress(min(max(progress, 0), 1))
-    cols = st.columns([1, 1, 4])
+    cols = st.columns([1, 1, 1, 4])
     with cols[0]:
         st.caption(f"{int(progress * 100)}%")
     with cols[1]:
@@ -3147,6 +3190,15 @@ def paper_action_task_panel(job_id: str, label: str) -> dict[str, Any]:
             clear_task(job_id)
             st.cache_data.clear()
             refresh()
+    with cols[2]:
+        if is_active:
+            disabled = bool(status.get("cancel_requested"))
+            if st.button("停止任务", disabled=disabled, key=f"cancel_{job_id}"):
+                request_cancel_task(job_id)
+                refresh()
+    with cols[3]:
+        if is_active and status.get("cancel_requested"):
+            st.caption("正在取消：当前步骤结束后会停止。")
     return status
 
 
@@ -3164,7 +3216,7 @@ def _run_reprocess_paper_job(paper_id: str, enable_llm: bool) -> None:
     def callback(step: str, message: str) -> None:
         write_task_status(
             job_id,
-            status="running",
+            status="cancelling" if is_cancel_requested(job_id) else "running",
             current=1,
             total=1,
             progress=weights.get(step, 0.5),
@@ -3174,7 +3226,13 @@ def _run_reprocess_paper_job(paper_id: str, enable_llm: bool) -> None:
 
     try:
         start_task(job_id, total=1, label="重新处理本文献")
+        if is_cancel_requested(job_id):
+            finish_task(job_id, status="cancelled", message="已停止重新处理", progress=0.05)
+            return
         process_paper(paper_id, enable_llm=enable_llm, progress_callback=callback)
+        if is_cancel_requested(job_id):
+            finish_task(job_id, status="cancelled", message="已停止重新处理", progress=float(read_task_status(job_id).get("progress") or 0))
+            return
         finish_task(job_id, status="done", message="重新处理完成")
     except Exception as exc:
         finish_task(job_id, status="failed", message=str(exc))
@@ -3192,11 +3250,26 @@ def _run_figure_reextract_job(paper_id: str, enable_llm: bool) -> None:
     try:
         start_task(job_id, total=1, label="重新识别组图")
         write_task_status(job_id, current=1, total=1, progress=0.18, step="load", message="正在读取文献信息")
+        if is_cancel_requested(job_id):
+            finish_task(job_id, status="cancelled", message="已停止组图识别", progress=0.18)
+            return
         paper = fetch_one("SELECT * FROM papers WHERE paper_id = ?", (paper_id,))
         if not paper:
             raise ValueError("未找到文献")
-        write_task_status(job_id, progress=0.42, step="figures", message="正在重新识别组图和图注")
+        write_task_status(
+            job_id,
+            status="cancelling" if is_cancel_requested(job_id) else "running",
+            progress=0.42,
+            step="figures",
+            message="正在重新识别组图和图注",
+        )
+        if is_cancel_requested(job_id):
+            finish_task(job_id, status="cancelled", message="已停止组图识别", progress=0.42)
+            return
         count = reextract_figures_for_paper(paper, enable_llm=enable_llm)
+        if is_cancel_requested(job_id):
+            finish_task(job_id, status="cancelled", message="已停止，未继续处理组图", progress=0.88)
+            return
         write_task_status(job_id, progress=0.95, step="save", message=f"已识别 {count} 张组图")
         finish_task(job_id, status="done", message=f"已重新识别 {count} 张组图")
     except Exception as exc:
