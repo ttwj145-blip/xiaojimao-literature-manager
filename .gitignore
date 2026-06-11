@@ -1,0 +1,36 @@
+# Local secrets
+.env
+*.key
+*.pem
+
+# Local databases and runtime state
+literature.db
+*.sqlite
+*.sqlite3
+library/
+incoming_papers/
+exports/
+backup_before_fixes_*/
+
+# Python/runtime caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# OS/editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Portable package output
+dist/
+release/
+*.zip
