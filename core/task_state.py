@@ -88,6 +88,20 @@ def request_cancel_task(job_id: str = "import") -> dict[str, Any]:
     )
 
 
+def cancel_task_now(job_id: str = "import", message: str = "已取消") -> dict[str, Any]:
+    current = read_task_status(job_id)
+    if current.get("status") in {"done", "failed", "cancelled"}:
+        return current
+    return write_task_status(
+        job_id,
+        status="cancelled",
+        cancel_requested=True,
+        step="cancelled",
+        message=message,
+        finished_at=_now(),
+    )
+
+
 def is_cancel_requested(job_id: str = "import") -> bool:
     return bool(read_task_status(job_id).get("cancel_requested"))
 

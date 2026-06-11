@@ -19,6 +19,7 @@ class LLMClient:
             self.client = OpenAI(
                 api_key=self.settings.openai_api_key,
                 base_url=self.settings.openai_base_url,
+                timeout=float(getattr(self.settings, "openai_timeout_seconds", 120.0) or 120.0),
             )
 
     @staticmethod

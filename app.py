@@ -59,6 +59,7 @@ from core.review_writer import (
     write_review,
 )
 from core.task_state import (
+    cancel_task_now,
     clear_task,
     finish_task,
     is_cancel_requested,
@@ -2218,7 +2219,11 @@ def _run_review_job(
     def cancel_if_requested(progress: float, message: str) -> bool:
         if not is_cancel_requested(job_id):
             return False
-        finish_task(job_id, status="cancelled", message=message, progress=progress)
+        current = read_task_status(job_id)
+        if current.get("status") == "cancelled":
+            write_task_status(job_id, progress=progress, message=message)
+        else:
+            finish_task(job_id, status="cancelled", message=message, progress=progress)
         return True
 
     try:
@@ -2346,7 +2351,7 @@ def review_task_panel() -> dict[str, Any]:
         if is_active:
             disabled = bool(status.get("cancel_requested"))
             if st.button("停止综述任务", disabled=disabled, key="cancel_review_job"):
-                request_cancel_task(review_job_id())
+                cancel_task_now(review_job_id(), "已取消综述任务。本次 AI 返回后会被丢弃。")
                 refresh()
     with cols[3]:
         if is_active and status.get("cancel_requested"):
@@ -4842,7 +4847,15 @@ def page_matrix() -> None:
     )
 
 
-ENV_KEYS = ["OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_MODEL", "LIBRARY_DIR", "INCOMING_DIR", "DATABASE_PATH"]
+ENV_KEYS = [
+    "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
+    "OPENAI_MODEL",
+    "OPENAI_TIMEOUT_SECONDS",
+    "LIBRARY_DIR",
+    "INCOMING_DIR",
+    "DATABASE_PATH",
+]
 
 
 def env_file_path() -> Path:
@@ -4906,6 +4919,14 @@ def page_settings() -> None:
         database_path = st.text_input("数据库路径", value=env_values.get("DATABASE_PATH", str(settings.database_path)))
         openai_base_url = st.text_input("OPENAI_BASE_URL", value=env_values.get("OPENAI_BASE_URL", settings.openai_base_url))
         openai_model = st.text_input("OPENAI_MODEL", value=env_values.get("OPENAI_MODEL", settings.openai_model))
+        openai_timeout = st.number_input(
+            "OPENAI_TIMEOUT_SECONDS",
+            min_value=15,
+            max_value=600,
+            value=int(float(env_values.get("OPENAI_TIMEOUT_SECONDS", settings.openai_timeout_seconds) or 120)),
+            step=15,
+            help="单次 AI 请求最长等待秒数。超时后任务会失败或停止，不会无限卡住。",
+        )
         openai_api_key = st.text_input("OPENAI_API_KEY", value=env_values.get("OPENAI_API_KEY", settings.openai_api_key), type="password")
         submitted = st.form_submit_button("保存设置", type="primary")
 
@@ -4914,6 +4935,7 @@ def page_settings() -> None:
             "OPENAI_API_KEY": openai_api_key.strip(),
             "OPENAI_BASE_URL": openai_base_url.strip().rstrip("/"),
             "OPENAI_MODEL": openai_model.strip(),
+            "OPENAI_TIMEOUT_SECONDS": str(int(openai_timeout)),
             "LIBRARY_DIR": library_dir.strip(),
             "INCOMING_DIR": incoming_dir.strip(),
             "DATABASE_PATH": database_path.strip(),
